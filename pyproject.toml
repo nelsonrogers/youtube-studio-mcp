@@ -38,7 +38,7 @@ classifiers = [
 dependencies = [
   "mcp>=2.3,<3",
   "google-api-python-client>=2.150",
-  "google-auth>=2.35",
+  "google-auth>=2.63.1",
   "google-auth-oauthlib>=1.2",
   "matplotlib>=3.9",
   "tzdata>=2024.1; sys_platform == 'win32'",
@@ -63,7 +63,7 @@ include = ["src", "tests", "docs", "README.md", "CHANGELOG.md", "LICENSE"]
 [dependency-groups]
 dev = [
   "pytest>=8.3",
-  "ruff>=0.8",
+  "ruff>=0.17.6",
   "mypy>=1.13",
 ]
 
