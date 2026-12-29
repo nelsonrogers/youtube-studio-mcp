@@ -15,6 +15,8 @@ Tools for a YouTube creator's own channel (YouTube Studio data via the official 
 
 Getting started: if a tool reports that you are not signed in, call get_auth_status, then
 `authenticate` (opens Google sign-in in the user's browser) and wait for the user to finish.
+Before a deep analysis or anything about comments or transcripts, check comments_access in
+get_auth_status. If it is false, tell the user and offer authenticate(include_comments=true).
 
 Picking tools:
 - Overview / "how am I doing": get_performance_summary (period vs previous period).

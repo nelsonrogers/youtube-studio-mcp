@@ -28,6 +28,7 @@ from youtube_studio_mcp.auth import ANALYTICS_MONETARY_READONLY, AUTH_COMMAND, A
 from youtube_studio_mcp.captions import fetch_transcript
 from youtube_studio_mcp.comments import flatten_threads, iter_threads
 from youtube_studio_mcp.context import (
+    HOW_TO_GET_COMMENTS,
     LOCAL_WRITE,
     AppContext,
     TimezoneArg,
@@ -123,7 +124,8 @@ class Export:
             for name in [s for s in sections if s in DATA_API_SECTIONS]:
                 sections.remove(name)
                 self.unavailable[name] = (
-                    f"Needs YouTube's 'manage' permission: run `{AUTH_COMMAND} --comments`, then export again."
+                    "Not collected: it needs YouTube's 'manage' permission, which was not granted "
+                    f"(`{AUTH_COMMAND} --comments`)."
                 )
         if options.include_revenue:
             self._check_revenue()
@@ -520,6 +522,15 @@ class Export:
             how = "once more; reports that fail twice are ones YouTube doesn't provide"
         else:
             how = "tomorrow for the next batch, so they don't use up the daily API quota"
+        no_access = [name for name in ("comments", "transcripts") if name in self.unavailable]
+        permission = (
+            f"Tell the user that {' and '.join(no_access)} are missing, so the analysis has no "
+            f"viewer feedback yet. {HOW_TO_GET_COMMENTS} Then export again. "
+            if "comments" in no_access
+            else f"Transcripts are missing. {HOW_TO_GET_COMMENTS} Then export again. "
+            if no_access
+            else ""
+        )
         return {
             "status": "partial" if pending else "complete",
             "folder": str(self.options.folder),
@@ -529,7 +540,8 @@ class Export:
             "files": {**self._kept_files(), **self.files},
             "unavailable": dict(self.unavailable),
             "issues": self.issues[:20],
-            "next_step": (
+            "next_step": permission
+            + (
                 f"Missing or outdated: {', '.join(pending)}. Run the same export again {how}; what is "
                 "already collected is kept."
                 if pending

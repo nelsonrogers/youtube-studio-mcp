@@ -236,11 +236,17 @@ def missing_manage_scope(ctx: AppContext) -> bool:
     return bool(granted) and YOUTUBE_MANAGE not in granted
 
 
+HOW_TO_GET_COMMENTS = (
+    "Ask the user if they want this. If so, call authenticate(include_comments=true), which opens Google "
+    f"sign-in in their browser, or they can run `{AUTH_COMMAND} --comments`. Google words it as managing "
+    "their YouTube account, but the editing tools stay disabled unless YOUTUBE_STUDIO_MCP_ENABLE_WRITE=1."
+)
+
+
 def require_manage_scope(ctx: AppContext, *, purpose: str) -> None:
     """Comments and captions need YouTube's "manage" permission even to read them."""
     if missing_manage_scope(ctx):
         raise ToolError(
             f"{purpose} needs YouTube's 'manage' permission: Google has no read-only permission for it. "
-            f"If the user wants this, they can run `{AUTH_COMMAND} --comments` and approve it (editing "
-            "tools still stay disabled unless YOUTUBE_STUDIO_MCP_ENABLE_WRITE=1)."
+            f"{HOW_TO_GET_COMMENTS}"
         )

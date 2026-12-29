@@ -99,14 +99,15 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
             ),
         ] = True,
         include_comments: Annotated[
-            bool,
+            bool | None,
             Field(
                 description=(
                     "Also request YouTube's 'manage' permission, which Google requires even to read "
-                    "comments. Only if the user wants the comment tools."
+                    "comments and transcripts. Set true, after asking the user, for comments, transcripts "
+                    "or a deep channel analysis. Default: keep it if it was granted before."
                 )
             ),
-        ] = False,
+        ] = None,
     ) -> dict[str, Any]:
         """Start Google sign-in in the user's browser and return the sign-in URL immediately.
 
@@ -118,6 +119,12 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
         if ctx.auth_flow is not None and not ctx.auth_flow.finished:
             ctx.auth_flow.cancel()
         store = TokenStore(settings.token_file)
+        if include_comments is None:
+            try:
+                stored = store.load()
+            except AuthError:
+                stored = None  # an unreadable token must not block signing in again
+            include_comments = stored is not None and YOUTUBE_MANAGE in stored[1]
 
         def on_success(credentials: Credentials, granted: list[str]) -> None:
             store.save(credentials, granted)

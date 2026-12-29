@@ -79,6 +79,9 @@ def register(mcp: MCPServer) -> None:
         region = f" (focus: {news_region})" if news_region else ""
         return (
             "Do an in-depth analysis of my whole YouTube channel: what works, what doesn't, and why.\n"
+            "0. Access: call get_auth_status. If comments_access is false, ask me whether to include "
+            "comments and transcripts; if yes, call authenticate(include_comments=true) and wait until I "
+            "have finished signing in.\n"
             f"1. Data: call export_channel_dataset(folder='channel-dataset'{zone}) until it is complete, "
             "then read its README.md and videos.csv. If you cannot read files on this computer, use "
             "get_video_scorecards and get_video_history instead.\n"

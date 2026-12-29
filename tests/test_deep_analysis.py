@@ -14,16 +14,22 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from google.oauth2.credentials import Credentials
 from mcp import Client
 
 from tests.fakes import FakeYouTubeAPI
 from tests.test_server import MANAGE, call, call_error
 from youtube_studio_mcp import cli
-from youtube_studio_mcp.auth import ANALYTICS_MONETARY_READONLY, ANALYTICS_READONLY, YOUTUBE_READONLY
+from youtube_studio_mcp.auth import (
+    ANALYTICS_MONETARY_READONLY,
+    ANALYTICS_READONLY,
+    YOUTUBE_READONLY,
+    TokenStore,
+)
 from youtube_studio_mcp.captions import parse_srt
 from youtube_studio_mcp.context import AppContext
 from youtube_studio_mcp.periods import DateRange
-from youtube_studio_mcp.tools import dataset
+from youtube_studio_mcp.tools import account, dataset
 from youtube_studio_mcp.tools.deep_analysis import daily_rows, map_concurrently
 from youtube_studio_mcp.tools.impressions import load_reach_rows
 from youtube_studio_mcp.youtube import YouTubeAPIError
@@ -235,6 +241,52 @@ async def test_export_without_comment_permission(client: Client) -> None:
     assert not (folder / "comments.csv").exists()
     guide = (folder / "README.md").read_text(encoding="utf-8")
     assert "## Missing from this export" in guide and "auth --comments" in guide
+    # The agent must raise it with the user instead of quietly analysing without feedback.
+    assert "Tell the user that comments are missing" in result["next_step"]
+    assert "authenticate(include_comments=true)" in result["next_step"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "arguments", "asks_for_comments"),
+    [
+        (None, {}, False),
+        ([YOUTUBE_READONLY], {}, False),
+        ([YOUTUBE_READONLY, MANAGE], {}, True),  # signing in again keeps the permission
+        ([YOUTUBE_READONLY, MANAGE], {"include_comments": False}, False),
+        ([YOUTUBE_READONLY], {"include_comments": True}, True),
+        ("damaged", {}, False),
+    ],
+)
+async def test_signing_in_from_the_chat(
+    make_client: Callable[..., Client],
+    settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    stored: Any,
+    arguments: dict[str, Any],
+    asks_for_comments: bool,
+) -> None:
+    requested: list[str] = []
+
+    class FakeFlow:
+        finished = False
+
+        def __init__(self, config: Any, scopes: list[str], **kwargs: Any) -> None:
+            requested.extend(scopes)
+
+        def start(self, *, open_browser: bool) -> str:
+            return "https://accounts.google.com/fake"
+
+    monkeypatch.setattr(account, "LoopbackOAuthFlow", FakeFlow)
+    monkeypatch.setattr(account, "load_client_config", lambda settings: {})
+    if stored == "damaged":
+        settings.token_file.parent.mkdir(parents=True)
+        settings.token_file.write_text("{oops", encoding="utf-8")
+    elif stored:
+        credentials = Credentials(token="t", refresh_token="r", client_id="c", client_secret="s")
+        TokenStore(settings.token_file).save(credentials, stored)
+    async with make_client() as client:
+        assert (await call(client, "authenticate", **arguments))["status"] == "waiting_for_user"
+    assert (MANAGE in requested) is asks_for_comments
 
 
 async def test_export_resumes_after_the_quota_runs_out(make_client: Callable[..., Client]) -> None:

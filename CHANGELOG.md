@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `authenticate` keeps the comments permission when signing in again, instead of silently dropping it.
 - Shorts/videos splits returned no data on real channels: the YouTube Analytics API returns (and only
   accepts in filters) camelCase content types like `shorts` and `videoOnDemand`, not the documented
   `SHORTS`/`VIDEO_ON_DEMAND`. Values are now normalised to the documented codes, and filters are translated.

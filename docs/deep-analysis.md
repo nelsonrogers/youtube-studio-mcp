@@ -14,6 +14,9 @@ what doesn't, and why.
    youtube-studio-mcp auth --comments
    ```
 
+   Your agent can also do this from the chat: ask it to *"sign me in to YouTube including comments"*. It
+   opens the same Google page in your browser.
+
    Google calls this permission "manage your YouTube account" because it has no read-only version. The
    editing tools stay off unless you switch them on separately.
 3. Check that everything works on your channel:

@@ -22,7 +22,7 @@ Start Google sign-in in the user's browser and return the sign-in URL immediatel
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `include_revenue` | boolean | `true` | Also request read access to revenue reports (only useful for monetized channels). |
-| `include_comments` | boolean | `false` | Also request YouTube's 'manage' permission, which Google requires even to read comments. Only if the user wants the comment tools. |
+| `include_comments` | boolean \| null | `null` | Also request YouTube's 'manage' permission, which Google requires even to read comments and transcripts. Set true, after asking the user, for comments, transcripts or a deep channel analysis. Default: keep it if it was granted before. |
 
 ## Channel & content
 
