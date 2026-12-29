@@ -72,7 +72,7 @@ def describe_scope(scope: str) -> str:
         YOUTUBE_READONLY: "read channel, videos, playlists and comments",
         ANALYTICS_READONLY: "read YouTube Analytics reports",
         ANALYTICS_MONETARY_READONLY: "read revenue / ad-performance reports",
-        YOUTUBE_MANAGE: "read and manage comments, edit video details",
+        YOUTUBE_MANAGE: "read and manage comments, download captions, edit video details",
     }.get(scope, scope)
 
 

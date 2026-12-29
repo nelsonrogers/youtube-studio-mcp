@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from youtube_studio_mcp.config import env
 
@@ -58,6 +58,22 @@ def data_lag_days() -> int:
     except ValueError as exc:
         raise PeriodError(f"YOUTUBE_STUDIO_MCP_DATA_LAG_DAYS must be an integer, got {raw!r}") from exc
     return max(0, min(7, value))
+
+
+def resolve_timezone(name: str | None = None) -> ZoneInfo | None:
+    """The zone for local publish times: ``name``, else ``YOUTUBE_STUDIO_MCP_TIMEZONE``.
+
+    None means this computer's own timezone (what ``datetime.astimezone(None)`` uses).
+    """
+    wanted = (name or env("TIMEZONE") or "").strip()
+    if not wanted:
+        return None
+    try:
+        return ZoneInfo(wanted)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise PeriodError(
+            f"Unknown timezone {wanted!r}; use a name like 'Europe/Paris' or 'America/New_York'."
+        ) from exc
 
 
 def today_pacific() -> date:

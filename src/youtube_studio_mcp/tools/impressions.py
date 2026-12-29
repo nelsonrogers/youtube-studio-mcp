@@ -3,7 +3,9 @@
 The Analytics API has no impressions metric. The Reporting API publishes daily
 ``channel_reach_basic_a1`` CSV reports once a reporting job exists for the channel:
 the first files appear ~48 hours after the job is created, with a backfill of the
-previous 30 days. Downloaded files are cached under the config directory.
+previous 30 days. YouTube deletes each file after 60 days (30 for the backfill), so downloaded
+files are kept under the config directory and still used after that: calling this at least every
+month or so builds a longer history than YouTube offers.
 """
 
 from __future__ import annotations
@@ -20,7 +22,15 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from youtube_studio_mcp.context import READ_ONLY, AppContext, EndDateArg, PeriodArg, StartDateArg, tool_errors
+from youtube_studio_mcp.context import (
+    READ_ONLY,
+    AppContext,
+    EndDateArg,
+    PeriodArg,
+    StartDateArg,
+    VideoIdArg,
+    tool_errors,
+)
 from youtube_studio_mcp.periods import PACIFIC, DateRange
 from youtube_studio_mcp.tools.analytics import video_titles
 
@@ -59,6 +69,23 @@ def _cache_dir(ctx: AppContext, job_id: str) -> Path:
     return ctx.settings.config_dir / "reports" / ctx.settings.profile / job_id
 
 
+def _archived_rows(cache: Path, listed: set[str], date_range: DateRange) -> dict[date, list[dict[str, str]]]:
+    """Rows per day from downloaded files that YouTube no longer lists (newest download wins)."""
+    by_day: dict[date, list[dict[str, str]]] = {}
+    for path in sorted(cache.glob("*.csv"), key=lambda p: p.stat().st_mtime):
+        if path.stem in listed:
+            continue
+        rows = list(csv.DictReader(io.StringIO(path.read_text(encoding="utf-8"))))
+        for day_text in {row.get("date") or "" for row in rows}:
+            try:
+                day = datetime.strptime(day_text, "%Y%m%d").date()
+            except ValueError:
+                continue
+            if date_range.start <= day <= date_range.end:
+                by_day[day] = [row for row in rows if row.get("date") == day_text]
+    return by_day
+
+
 def load_reach_rows(
     ctx: AppContext, job_id: str, date_range: DateRange
 ) -> tuple[list[dict[str, str]], list[date]]:
@@ -90,10 +117,16 @@ def load_reach_rows(
             path.write_text(text, encoding="utf-8")
         rows.extend(csv.DictReader(io.StringIO(text)))
 
+    archived = _archived_rows(cache, {str(report.get("id")) for report in reports}, date_range)
+    covered = set(latest_per_day) | set(archived)
+    for day, day_rows in sorted(archived.items()):
+        if day not in latest_per_day:
+            rows.extend(day_rows)
+
     missing = []
     day = date_range.start
     while day <= date_range.end:
-        if day not in latest_per_day:
+        if day not in covered:
             missing.append(day)
         day = date.fromordinal(day.toordinal() + 1)
     return rows, missing
@@ -138,6 +171,29 @@ class ReachData:
         return round(impressions), (round(clicks / impressions * 100, 2) if impressions else None)
 
 
+def daily_reach_by_video(ctx: AppContext, date_range: DateRange) -> list[dict[str, Any]] | None:
+    """Impressions and CTR per video per day, or None when no reach job exists yet."""
+    job = find_reach_job(ctx)
+    if not job:
+        return None
+    rows, _missing = load_reach_rows(ctx, str(job["id"]), date_range)
+    parsed, _scale = _parse_reach(rows)
+    return [
+        {
+            "video_id": video_id,
+            "date": _iso_day(day),
+            "impressions": round(impressions),
+            "ctr_pct": round(clicks / impressions * 100, 2) if impressions else None,
+            "estimated_clicks": round(clicks),
+        }
+        for day, video_id, impressions, clicks in parsed
+    ]
+
+
+def _iso_day(day: str) -> str:
+    return f"{day[:4]}-{day[4:6]}-{day[6:8]}" if len(day) == 8 else day
+
+
 def load_reach(ctx: AppContext, date_range: DateRange) -> ReachData | None:
     """Impressions for ``date_range``, or None when no reach job exists yet."""
     job = find_reach_job(ctx)
@@ -153,10 +209,12 @@ def load_reach(ctx: AppContext, date_range: DateRange) -> ReachData | None:
 
 
 def aggregate_reach(
-    rows: list[dict[str, str]], group_by: Literal["day", "video", "total"]
+    rows: list[dict[str, str]], group_by: Literal["day", "video", "total"], *, video_id: str | None = None
 ) -> tuple[list[dict[str, Any]], str]:
     """Sum impressions and derive CTR (weighted by impressions). Returns (rows, ctr_scale)."""
-    parsed, scale = _parse_reach(rows)
+    parsed, scale = _parse_reach(rows)  # detect the scale on every video, then filter
+    if video_id:
+        parsed = [entry for entry in parsed if entry[1] == video_id]
 
     buckets: dict[str, list[float]] = {}
     for day, video_id, impressions, clicks in parsed:
@@ -173,7 +231,7 @@ def aggregate_reach(
             "estimated_clicks": round(clicks),
         }
         if group_by == "day":
-            entry = {"date": f"{key[:4]}-{key[4:6]}-{key[6:8]}" if len(key) == 8 else key, **entry}
+            entry = {"date": _iso_day(key), **entry}
         elif group_by == "video":
             entry = {"video_id": key, **entry}
         out.append(entry)
@@ -232,11 +290,14 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
         period: PeriodArg = "last_28_days",
         start_date: StartDateArg = None,
         end_date: EndDateArg = None,
+        video_id: VideoIdArg = None,
         limit: Annotated[int, Field(ge=1, le=500, description="Maximum rows for group_by='video'.")] = 25,
     ) -> dict[str, Any]:
         """Thumbnail impressions and impressions click-through rate (CTR) from the YouTube
-        Reporting API, by day, by video, or in total. Requires enable_impressions_reports to have
-        been run at least ~2 days earlier; only days YouTube has published are included."""
+        Reporting API, by day, by video, or in total, for the channel or one video. Requires
+        enable_impressions_reports to have been run at least ~2 days earlier; only days YouTube has
+        published are included. YouTube deletes these reports after 60 days, but every day fetched
+        once is kept on this computer, so fetching monthly builds a long history."""
         job = find_reach_job(ctx)
         if not job:
             raise ToolError(
@@ -245,7 +306,7 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
             )
         date_range = ctx.resolve(period, start_date, end_date)
         rows, missing = load_reach_rows(ctx, str(job["id"]), date_range)
-        aggregated, scale = aggregate_reach(rows, group_by)
+        aggregated, scale = aggregate_reach(rows, group_by, video_id=video_id)
         if group_by == "video":
             aggregated = aggregated[:limit]
             titles = video_titles(ctx, [str(r["video_id"]) for r in aggregated if r.get("video_id")])

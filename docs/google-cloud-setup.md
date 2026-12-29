@@ -95,7 +95,7 @@ The terminal then prints `Signed in. Channel: …`. Next, add the server to your
 - **Several channels:** use profiles, e.g. `youtube-studio-mcp auth --profile gaming`, then set
   `YOUTUBE_STUDIO_MCP_PROFILE=gaming` for that server entry.
 - **Comments:** Google has no read-only permission for comments; reading them needs YouTube's
-  "manage" permission. Grant it only if you want the comment tools: `youtube-studio-mcp auth --comments`.
+  "manage" permission. Transcripts need it too. Grant it only if you want those tools: `youtube-studio-mcp auth --comments`.
   (Editing tools stay hidden unless `YOUTUBE_STUDIO_MCP_ENABLE_WRITE=1`.)
 - **Revoking access:** `youtube-studio-mcp logout`, or remove the app at
   <https://myaccount.google.com/permissions>.

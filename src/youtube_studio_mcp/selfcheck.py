@@ -43,6 +43,7 @@ CHECKS: list[tuple[str, dict[str, Any]]] = [
     ("get_traffic_sources", {"source_type": "RELATED_VIDEO"}),
     ("query_analytics", {"metrics": ["views"], "dimensions": ["month"], "period": "last_365_days"}),
     ("get_media_kit_data", {}),
+    ("get_video_scorecards", {"limit": 5}),
 ]
 
 
@@ -74,6 +75,10 @@ async def run_checks(settings: Settings) -> int:
                 skipped += 1
                 print(f"skip  {label}  (needs `youtube-studio-mcp auth --comments`)")
                 continue
+            if result.is_error and "No captions" in full_text:
+                skipped += 1
+                print(f"skip  {label}  (this video has no captions)")
+                continue
             if result.is_error:
                 failures += 1
                 print(f"FAIL  {label}  [{elapsed:.1f}s]\n      {_first_line(result)}")
@@ -90,6 +95,17 @@ async def run_checks(settings: Settings) -> int:
                     checks.append(("get_audience_retention", {"video_id": top_video}))
                     checks.append(("get_performance_summary", {"video_id": top_video, "period": "all_time"}))
                     checks.append(("get_videos_details", {"video_ids": [top_video]}))
+                    checks.append(("get_video_history", {"video_id": top_video, "traffic_over_time": True}))
+                    checks.append(("list_comments", {"video_id": top_video, "limit": 5, "all_replies": True}))
+                    checks.append(("get_transcript", {"video_id": top_video}))
+                    # The remaining per-video reports that export_channel_dataset relies on.
+                    checks.append(
+                        ("get_traffic_sources", {"video_id": top_video, "source_type": "YT_SEARCH"})
+                    )
+                    for dimension in ("age_gender", "country", "device", "subscribed_status"):
+                        checks.append(
+                            ("get_audience_breakdown", {"video_id": top_video, "dimension": dimension})
+                        )
     passed = len(checks) - failures - skipped
     print(f"\n{passed}/{len(checks)} checks passed" + (f", {skipped} skipped." if skipped else "."))
     if failures:

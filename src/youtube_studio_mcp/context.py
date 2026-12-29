@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from youtube_studio_mcp.auth import AuthError, LoopbackOAuthFlow
+from youtube_studio_mcp.auth import AUTH_COMMAND, YOUTUBE_MANAGE, AuthError, LoopbackOAuthFlow
 from youtube_studio_mcp.charts import ChartError
 from youtube_studio_mcp.config import Settings
 from youtube_studio_mcp.periods import DateRange, Period, PeriodError, resolve_period
@@ -66,6 +66,16 @@ SaveToArg = Annotated[
         description=(
             "Optional file to also save the rows to (.csv or .json). A bare filename goes in the output "
             "directory; absolute paths are allowed."
+        )
+    ),
+]
+
+TimezoneArg = Annotated[
+    str | None,
+    Field(
+        description=(
+            "IANA timezone for publish times (weekday, hour), e.g. 'Europe/Paris': use the audience's. "
+            "Default: this computer's timezone."
         )
     ),
 ]
@@ -145,11 +155,24 @@ class AppContext:
             path = path.with_suffix(default_suffix)
         if path.suffix.lower() not in allowed:
             raise ToolError(f"Unsupported file type {path.suffix!r}; use one of: {', '.join(allowed)}.")
+        resolved = self._outside_config_dir(path)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        return resolved
+
+    def output_folder(self, folder: str) -> Path:
+        """Resolve (and create) a folder for several output files."""
+        path = Path(folder).expanduser()
+        resolved = self._outside_config_dir(path if path.is_absolute() else self.settings.output_dir / path)
+        if resolved.exists() and not resolved.is_dir():
+            raise ToolError(f"{resolved} is a file, not a folder.")
+        resolved.mkdir(parents=True, exist_ok=True)
+        return resolved
+
+    def _outside_config_dir(self, path: Path) -> Path:
         resolved = path.resolve()
         config_dir = self.settings.config_dir.resolve()
         if resolved == config_dir or config_dir in resolved.parents:
             raise ToolError("Refusing to write inside the credentials directory; choose another location.")
-        resolved.parent.mkdir(parents=True, exist_ok=True)
         return resolved
 
     def save_rows(self, rows: Sequence[dict[str, Any]], filename: str, *, default_stem: str) -> str:
@@ -159,18 +182,7 @@ class AppContext:
         if path.suffix.lower() == ".json":
             path.write_text(json.dumps(list(rows), indent=2, default=str), encoding="utf-8")
         else:
-            columns: list[str] = []
-            for row in rows:
-                for key in row:
-                    if key not in columns:
-                        columns.append(key)
-            with path.open("w", newline="", encoding="utf-8") as handle:
-                writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-                writer.writeheader()
-                for row in rows:
-                    writer.writerow(
-                        {k: (json.dumps(v) if isinstance(v, list | dict) else v) for k, v in row.items()}
-                    )
+            write_csv(path, rows)
         return str(path)
 
     def save_json(self, payload: Any, filename: str, *, default_stem: str) -> str:
@@ -179,6 +191,15 @@ class AppContext:
         )
         path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
         return str(path)
+
+
+def write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
+    columns = list(dict.fromkeys(key for row in rows for key in row))
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: (json.dumps(v) if isinstance(v, list | dict) else v) for k, v in row.items()})
 
 
 def tool_errors(fn: Callable[P, R]) -> Callable[P, R]:
@@ -207,4 +228,25 @@ def require_scope(ctx: AppContext, scope: str, *, purpose: str, command: str) ->
         raise ToolError(
             f"{purpose} needs a permission that was not granted at sign-in. Ask the user to run "
             f"`{command}` and approve all requested permissions."
+        )
+
+
+def missing_manage_scope(ctx: AppContext) -> bool:
+    granted = ctx.api.granted_scopes()
+    return bool(granted) and YOUTUBE_MANAGE not in granted
+
+
+HOW_TO_GET_COMMENTS = (
+    "Ask the user if they want this. If so, call authenticate(include_comments=true), which opens Google "
+    f"sign-in in their browser, or they can run `{AUTH_COMMAND} --comments`. Google words it as managing "
+    "their YouTube account, but the editing tools stay disabled unless YOUTUBE_STUDIO_MCP_ENABLE_WRITE=1."
+)
+
+
+def require_manage_scope(ctx: AppContext, *, purpose: str) -> None:
+    """Comments and captions need YouTube's "manage" permission even to read them."""
+    if missing_manage_scope(ctx):
+        raise ToolError(
+            f"{purpose} needs YouTube's 'manage' permission: Google has no read-only permission for it. "
+            f"{HOW_TO_GET_COMMENTS}"
         )

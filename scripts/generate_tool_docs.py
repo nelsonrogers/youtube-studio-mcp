@@ -41,6 +41,10 @@ GROUPS = [
             "query_analytics",
         ],
     ),
+    (
+        "Deep analysis",
+        ["get_video_scorecards", "get_video_history", "get_transcript", "export_channel_dataset"],
+    ),
     ("Impressions & CTR (beta)", ["enable_impressions_reports", "get_impressions"]),
     ("Media kit & charts", ["get_media_kit_data", "create_chart"]),
     ("Write tools (opt-in)", ["update_video_details", "reply_to_comment", "moderate_comments"]),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -9,8 +10,8 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from youtube_studio_mcp.auth import AUTH_COMMAND, YOUTUBE_MANAGE
-from youtube_studio_mcp.context import READ_ONLY, AppContext, SaveToArg, tool_errors
+from youtube_studio_mcp.comments import flatten_threads, iter_threads
+from youtube_studio_mcp.context import READ_ONLY, AppContext, SaveToArg, require_manage_scope, tool_errors
 from youtube_studio_mcp.periods import parse_date
 from youtube_studio_mcp.youtube import (
     get_videos,
@@ -20,10 +21,13 @@ from youtube_studio_mcp.youtube import (
 )
 
 MAX_SCAN = 500
+MAX_COMMENTS = 20_000
+MAX_COMMENTS_IN_CHAT = 500
+SAMPLE_COMMENTS = 20
 LIST_FIELDS_DROPPED = ("tags", "thumbnail_url", "category_id", "default_language", "made_for_kids")
 
 
-def _topic_names(urls: list[str] | None) -> list[str]:
+def topic_names(urls: list[str] | None) -> list[str]:
     return [url.rsplit("/", 1)[-1].replace("_", " ") for url in urls or []]
 
 
@@ -59,7 +63,7 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
             "total_views": to_int(stats.get("viewCount")),
             "video_count": to_int(stats.get("videoCount")),
             "keywords": branding.get("keywords"),
-            "topics": _topic_names((channel.get("topicDetails") or {}).get("topicCategories")),
+            "topics": topic_names((channel.get("topicDetails") or {}).get("topicCategories")),
             "made_for_kids": status.get("madeForKids"),
             "thumbnail_url": (thumbnails.get("high") or thumbnails.get("default") or {}).get("url"),
             "uploads_playlist_id": ((channel.get("contentDetails") or {}).get("relatedPlaylists") or {}).get(
@@ -187,7 +191,7 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
                     "embeddable": status.get("embeddable"),
                     "license": status.get("license"),
                     "live_streaming": item.get("liveStreamingDetails"),
-                    "topics": _topic_names((item.get("topicDetails") or {}).get("topicCategories")),
+                    "topics": topic_names((item.get("topicDetails") or {}).get("topicCategories")),
                 }
             )
             videos.append(summary)
@@ -237,11 +241,30 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
             str | None,
             Field(description="Comments on one video. Omit for recent comments across the channel."),
         ] = None,
-        limit: Annotated[int, Field(ge=1, le=500, description="Maximum comment threads to return.")] = 50,
+        limit: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=MAX_COMMENTS,
+                description=(
+                    f"Maximum comment threads. Above {MAX_COMMENTS_IN_CHAT}, save_to is required and only a "
+                    "sample is returned here."
+                ),
+            ),
+        ] = 50,
         order: Annotated[
-            Literal["time", "relevance"], Field(description="Newest first, or YouTube's relevance.")
+            Literal["time", "relevance"],
+            Field(
+                description="Newest first, or YouTube's relevance (needs video_id, not with search_terms)."
+            ),
         ] = "time",
         search_terms: Annotated[str | None, Field(description="Only threads containing this text.")] = None,
+        published_after: Annotated[
+            str | None, Field(description="Only comments posted on/after YYYY-MM-DD (UTC).")
+        ] = None,
+        published_before: Annotated[
+            str | None, Field(description="Only comments posted on/before YYYY-MM-DD (UTC).")
+        ] = None,
         moderation_status: Annotated[
             Literal["published", "heldForReview", "likelySpam"],
             Field(
@@ -249,80 +272,44 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
             ),
         ] = "published",
         include_replies: Annotated[bool, Field(description="Include up to 5 replies per thread.")] = False,
+        all_replies: Annotated[
+            bool, Field(description="Include every reply (extra API calls for threads with more than 5).")
+        ] = False,
         save_to: SaveToArg = None,
     ) -> dict[str, Any]:
         """Read comment threads (top-level comments with reply counts) for the channel or one video,
-        e.g. to summarise audience sentiment, find questions, or spot content ideas. Requires the
-        optional 'manage' permission (`youtube-studio-mcp auth --comments`): YouTube has no
-        read-only permission for comments."""
-        granted = ctx.api.granted_scopes()
-        if granted and YOUTUBE_MANAGE not in granted:
-            raise ToolError(
-                "Reading comments needs YouTube's 'manage' permission: Google has no read-only "
-                "permission for comments. If the user wants the comment tools, they can run "
-                f"`{AUTH_COMMAND} --comments` and approve it (editing tools still stay disabled "
-                "unless YOUTUBE_STUDIO_MCP_ENABLE_WRITE=1)."
-            )
-        threads: list[dict[str, Any]] = []
-        page_token: str | None = None
-        channel_id = ctx.channel_id()
-        while len(threads) < limit:
-            params: dict[str, Any] = {
-                "part": "snippet,replies" if include_replies else "snippet",
-                "maxResults": min(100, limit - len(threads)),
-                "order": order,
-                "textFormat": "plainText",
-                "moderationStatus": moderation_status,
-            }
-            if video_id:
-                params["videoId"] = video_id
-            else:
-                params["allThreadsRelatedToChannelId"] = channel_id
-            if search_terms:
-                params["searchTerms"] = search_terms
-            if page_token:
-                params["pageToken"] = page_token
-            response = ctx.api.data("commentThreads", "list", **params)
-            for item in response.get("items") or []:
-                snippet = item.get("snippet") or {}
-                top = snippet.get("topLevelComment") or {}
-                top_snippet = top.get("snippet") or {}
-                author_channel = (top_snippet.get("authorChannelId") or {}).get("value")
-                thread: dict[str, Any] = {
-                    "comment_id": top.get("id"),
-                    "video_id": snippet.get("videoId"),
-                    "author": top_snippet.get("authorDisplayName"),
-                    "author_is_channel_owner": author_channel == channel_id,
-                    "text": top_snippet.get("textDisplay") or top_snippet.get("textOriginal"),
-                    "likes": to_int(top_snippet.get("likeCount")),
-                    "reply_count": to_int(snippet.get("totalReplyCount")),
-                    "published_at": top_snippet.get("publishedAt"),
-                    "edited": top_snippet.get("updatedAt") != top_snippet.get("publishedAt"),
-                }
-                if include_replies:
-                    thread["replies"] = [
-                        {
-                            "comment_id": reply.get("id"),
-                            "author": (reply.get("snippet") or {}).get("authorDisplayName"),
-                            "author_is_channel_owner": (
-                                ((reply.get("snippet") or {}).get("authorChannelId") or {}).get("value")
-                                == channel_id
-                            ),
-                            "text": (reply.get("snippet") or {}).get("textDisplay"),
-                            "likes": to_int((reply.get("snippet") or {}).get("likeCount")),
-                            "published_at": (reply.get("snippet") or {}).get("publishedAt"),
-                        }
-                        for reply in ((item.get("replies") or {}).get("comments") or [])[:5]
-                    ]
-                threads.append(thread)
-            page_token = response.get("nextPageToken")
-            if not page_token:
-                break
+        e.g. to summarise audience sentiment, find questions, or spot content ideas. Can fetch a
+        video's complete comment history with every reply; a .csv file gets one row per comment or
+        reply. Requires the optional 'manage' permission (`youtube-studio-mcp auth --comments`):
+        YouTube has no read-only permission for comments."""
+        require_manage_scope(ctx, purpose="Reading comments")
+        if order == "relevance" and (search_terms or not video_id):
+            raise ToolError("order='relevance' needs a video_id and cannot be combined with search_terms.")
+        if limit > MAX_COMMENTS_IN_CHAT and not save_to:
+            raise ToolError(f"To fetch more than {MAX_COMMENTS_IN_CHAT} threads, also set save_to.")
+        found = iter_threads(
+            ctx.api,
+            channel_id=ctx.channel_id(),
+            video_id=video_id,
+            order=order,
+            search_terms=search_terms,
+            moderation_status=moderation_status,
+            replies="all" if all_replies else "some" if include_replies else "none",
+            published_after=parse_date(published_after, "published_after") if published_after else None,
+            published_before=parse_date(published_before, "published_before") if published_before else None,
+        )
+        threads = list(itertools.islice(found, limit))
         result: dict[str, Any] = {
             "count": len(threads),
             "retrieved_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "comments": threads,
         }
         if save_to:
-            result["saved_to"] = ctx.save_rows(threads, save_to, default_stem="comments")
+            nested = save_to.lower().endswith(".json")
+            result["saved_to"] = ctx.save_rows(
+                threads if nested else flatten_threads(threads), save_to, default_stem="comments"
+            )
+            if len(threads) > MAX_COMMENTS_IN_CHAT:
+                result["comments"] = threads[:SAMPLE_COMMENTS]
+                result["note"] = f"Only the first {SAMPLE_COMMENTS} are shown; all {len(threads)} are saved."
         return result

@@ -55,12 +55,54 @@ def register(mcp: MCPServer) -> None:
         """Explain how one video performed and what to learn from it."""
         return (
             f"Do a deep dive on video {video_id}.\n"
-            "Use get_videos_details, get_performance_summary(video_id=..., period='all_time'), "
-            "get_audience_retention, get_traffic_sources(video_id=...) and, if it gets search "
-            "traffic, get_traffic_sources(video_id=..., source_type='YT_SEARCH'). Compare it with the "
-            "channel's typical video (get_top_videos / list_videos). Explain the hook (first 30 "
-            "seconds), where viewers drop off and why that might be, which sources drove views, and "
-            "give specific suggestions for title, thumbnail and structure of the next video."
+            "Use get_video_history (launch, peak, spikes, sources), get_videos_details, "
+            "get_audience_retention and, if it gets search traffic, get_traffic_sources(video_id=..., "
+            "source_type='YT_SEARCH'). Compare it with the channel's other videos of the same type "
+            "(get_video_scorecards). If comments access is granted, read list_comments and get_transcript "
+            "to see what was being said where viewers dropped off. Explain the hook (first 30 "
+            "seconds), where viewers drop off and why that might be, which sources drove views, what "
+            "caused any later spikes, and give specific suggestions for title, thumbnail, structure and "
+            "publish time of the next video."
+        )
+
+    @mcp.prompt(title="Deep channel analysis")
+    def channel_deep_analysis(
+        audience_timezone: Annotated[
+            str, Field(description="Where most viewers live, e.g. Europe/Paris; empty = this computer's zone")
+        ] = "",
+        news_region: Annotated[
+            str, Field(description="Country or topic for the news context, e.g. 'France, crafts'")
+        ] = "",
+    ) -> str:
+        """Everything about the channel: what works, what doesn't, when to post and why."""
+        zone = f", timezone='{audience_timezone}'" if audience_timezone else ""
+        region = f" (focus: {news_region})" if news_region else ""
+        return (
+            "Do an in-depth analysis of my whole YouTube channel: what works, what doesn't, and why.\n"
+            "0. Access: call get_auth_status. If comments_access is false, ask me whether to include "
+            "comments and transcripts; if yes, call authenticate(include_comments=true) and wait until I "
+            "have finished signing in.\n"
+            f"1. Data: call export_channel_dataset(folder='channel-dataset'{zone}) until it is complete, "
+            "then read its README.md and videos.csv. If you cannot read files on this computer, use "
+            "get_video_scorecards and get_video_history instead.\n"
+            "2. What works: compare first_7_days_vs_typical and first_28_days_vs_typical, separately for "
+            "Shorts, videos and live streams, by topic, title style, duration, tags, weekday, hour, time of "
+            "year and gap since the previous upload. Give the number of videos behind each finding and "
+            "don't draw conclusions from fewer than 5.\n"
+            "3. Over time: which videos are evergreen, front-loaded or late bloomers; when views peaked; "
+            "what the best and worst launches had in common.\n"
+            "4. Why: retention curves (and transcripts, if exported) for the hook and drop-offs; traffic "
+            "sources and search terms; audience differences between the best and worst videos.\n"
+            "5. Feedback: group the comments by theme per video, with counts and short quotes; compare the "
+            "sentiment of strong and weak videos; list requests that come back often.\n"
+            f"6. Context{region}: for the 10 best and 10 weakest launches, and for every large later spike, "
+            "search the web for news, events, holidays and trends in the week of that date that relate to "
+            "the video's topic. Say clearly what is a confirmed link, what is a coincidence in time, and "
+            "where you found nothing.\n"
+            "7. Report: key findings with the numbers behind them, a table of the best and worst videos "
+            "with the likely reasons, the best publishing times, and 5-10 concrete recommendations with "
+            "how confident you are in each. Correlation is not proof: say what to test next.\n"
+            "Compare dates with comparable_views, not views (YouTube changed how it counts views)."
         )
 
     @mcp.prompt(title="Comment digest")

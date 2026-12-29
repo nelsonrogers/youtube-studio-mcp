@@ -30,7 +30,11 @@ Google to your machine to your AI app, and nowhere else. It's read-only unless y
 | **Audience** | `get_audience_breakdown`: age, gender, age×gender, countries, US states, devices, OS, subscribers vs not, Shorts vs long-form, playback locations, sharing services |
 | **Discovery** | `get_traffic_sources`: search, suggested, browse, Shorts feed, external…, plus the **search terms**, referring videos and websites |
 | **Retention** | `get_audience_retention`: the retention curve with timestamps, key milestones and the steepest drop-offs |
-| **Comments** | `list_comments`: recent comments channel-wide or per video, including the held-for-review queue (needs `auth --comments`: YouTube has no read-only comment permission) |
+| **Compare videos** | `get_video_scorecards`: publish weekday and hour, views in the first day, 7 and 28 days, launch vs the channel's typical launch, evergreen or front-loaded, likes/comments/shares per 1,000 views |
+| **One video's life** | `get_video_history`: results since publishing, when views peaked, later spikes with dates and the traffic sources behind them |
+| **Transcripts** | `get_transcript`: what is said in a video, with timestamps (needs `auth --comments`) |
+| **Comments** | `list_comments`: comments channel-wide or per video, by date, with every reply if you want, including the held-for-review queue (needs `auth --comments`: YouTube has no read-only comment permission) |
+| **Everything at once** | `export_channel_dataset`: all of the above for every video, as documented CSV files for a deep analysis ([guide](docs/deep-analysis.md)) |
 | **Money** | `get_revenue`: estimated revenue, RPM, CPM, monetized playbacks, top-earning videos (YPP channels) |
 | **Impressions & CTR** *(beta)* | `enable_impressions_reports`, `get_impressions`: thumbnail impressions and click-through rate, by day or video |
 | **Media kit** | `get_media_kit_data`: one call returns a stable, documented JSON snapshot ([schema](docs/media-kit-data.md)) |
@@ -38,8 +42,8 @@ Google to your machine to your AI app, and nowhere else. It's read-only unless y
 | **Anything else** | `query_analytics`: raw YouTube Analytics API v2 queries |
 | **Editing** *(opt-in)* | `update_video_details` (with dry-run diff), `reply_to_comment`, `moderate_comments` |
 
-Plus four prompt templates (`channel_checkup`, `media_kit_refresh`, `video_deep_dive`,
-`comment_digest`). The full parameter reference is in [docs/tools.md](docs/tools.md).
+Plus five prompt templates (`channel_checkup`, `channel_deep_analysis`, `media_kit_refresh`,
+`video_deep_dive`, `comment_digest`). The full parameter reference is in [docs/tools.md](docs/tools.md).
 
 <p align="center"><img src="docs/images/example-charts.png" alt="Example charts rendered by create_chart" width="820"></p>
 
@@ -169,6 +173,22 @@ gracefully when YouTube can't provide it.
 - No AI client needed: `youtube-studio-mcp media-kit --out media-kit-data.json`
 - Charts: ask the agent to run `create_chart` on the snapshot, or use the `media_kit_refresh` prompt.
 
+## Deep channel analysis
+
+To find out what works, what doesn't and why, export the whole channel once and let your agent work
+on the files:
+
+```bash
+youtube-studio-mcp auth --comments              # comments and transcripts need this permission
+youtube-studio-mcp export --timezone Europe/Paris   # or ask your agent to run export_channel_dataset
+```
+
+You get one row per video with its launch and publish time, day-by-day statistics since publishing,
+traffic sources, search terms, audience, retention curves, every comment and reply, and channel
+history, with a README explaining each file. The `channel_deep_analysis` prompt walks an agent through
+the analysis, including looking up what was in the news around each video.
+Guide: [docs/deep-analysis.md](docs/deep-analysis.md).
+
 ## Configuration
 
 All settings are environment variables, so you can set them in your MCP client's `env` block.
@@ -182,6 +202,7 @@ All settings are environment variables, so you can set them in your MCP client's
 | `YOUTUBE_STUDIO_MCP_CLIENT_SECRET_FILE` | `<home>/client_secret.json` | Use an OAuth client file elsewhere |
 | `YOUTUBE_STUDIO_MCP_CLIENT_ID` / `_CLIENT_SECRET` | | Provide the OAuth client inline instead of a file |
 | `YOUTUBE_STUDIO_MCP_DATA_LAG_DAYS` | `3` | How many recent days to leave out of rolling periods because their data is incomplete (0-7) |
+| `YOUTUBE_STUDIO_MCP_TIMEZONE` | this computer's | Timezone for publish weekday and hour, e.g. `Europe/Paris` |
 | `YOUTUBE_STUDIO_MCP_LOG_LEVEL` | `WARNING` | Logging (always to stderr) |
 
 ### CLI
@@ -191,6 +212,7 @@ youtube-studio-mcp [serve]          run the MCP server over stdio (what MCP clie
 youtube-studio-mcp auth             sign in (--client-secret PATH, --comments, --no-revenue, --no-browser)
 youtube-studio-mcp status           show sign-in state and configuration
 youtube-studio-mcp check            call every read-only tool against your channel
+youtube-studio-mcp export           save the whole channel as CSV files (--out, --timezone, --transcripts, ...)
 youtube-studio-mcp media-kit        write the media-kit JSON (--out, --period, --start-date, --end-date)
 youtube-studio-mcp logout           revoke access and delete the local token
 ```
@@ -220,6 +242,10 @@ dry run that shows a before/after diff. Agents are told to confirm with you befo
 - **Freshness:** YouTube Analytics data lags 48-72 hours, and dates are US Pacific time. Rolling
   periods end at the latest complete day, and every result states its exact date range. There is
   no API for Studio's realtime/48-hour card.
+- **Views were redefined:** YouTube changed what counts as a view (Shorts on 2025-03-31, long-form and live
+  on 2026-08-24, shared TV viewing on 2026-11-16). Raw views jump on those dates. `engagedViews` kept the
+  original definition; the deep-analysis tools use it as `comparable_views`.
+- **Hype** isn't in any YouTube API. Hype counts and points are only visible in YouTube Studio.
 - **Subscriber counts:** the public count is rounded by YouTube (48,409 → 48,400), even for the
   owner. Analytics-based totals (`totalSubscribers`, `subscribers_from_analytics`) are exact but a
   few days old.
@@ -227,8 +253,10 @@ dry run that shows a before/after diff. Agents are told to confirm with you befo
 - **Shorts vs long-form:** analytics tools use YouTube's own `creatorContentType` classification;
   `list_videos` can only guess from duration (Shorts can be up to 3 minutes).
 - **Impressions & CTR** aren't in the Analytics API. They come from the YouTube Reporting API
-  (daily files, ~2-day delay, history starts 30 days before reports were enabled).
-- **Quota:** listing uses ~1 unit per 50 videos out of a default 10,000/day; no `search.list` calls.
+  (daily files, ~2-day delay, history starts 30 days before reports were enabled). YouTube deletes each
+  file after 60 days; days fetched once are kept on your computer, so fetch them at least monthly.
+- **Quota:** listing uses ~1 unit per 50 videos out of a default 10,000/day; no `search.list` calls. A
+  page of 100 comments costs 1 unit, a transcript 250.
 - **Comments** need YouTube's "manage" permission even to read them (Google offers no read-only
   option), so they're opt-in: `youtube-studio-mcp auth --comments`.
 - **Owner only:** the APIs return analytics only for channels the signed-in account owns
@@ -276,7 +304,6 @@ expecting this project.
 
 - Publish to PyPI and the MCP Registry under a free name
 - Optional Streamable-HTTP transport for remote setups (ChatGPT web, hosted agents)
-- Local history snapshots for trends beyond the API's retention
 - Playlist analytics and live-stream concurrency reports as dedicated tools
 
 ## License

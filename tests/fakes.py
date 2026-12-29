@@ -134,6 +134,8 @@ class FakeYouTubeAPI:
         granted: list[str] | None = None,
         signed_in: bool = True,
         video_count: int = 60,
+        engaged_views_since: date | None = None,
+        comment_calls_allowed: int | None = None,
     ) -> None:
         self.today = today
         self.monetized = monetized
@@ -145,6 +147,8 @@ class FakeYouTubeAPI:
             else [YOUTUBE_READONLY, ANALYTICS_READONLY, ANALYTICS_MONETARY_READONLY]
         )
         self.signed_in = signed_in
+        self.engaged_views_since = engaged_views_since
+        self.comment_calls_allowed = comment_calls_allowed
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.created_jobs: list[dict[str, Any]] = []
         self.videos = self._catalog(video_count)
@@ -261,7 +265,68 @@ class FakeYouTubeAPI:
             lines.append(f"{day},{CHANNEL_ID},{video['id']},{impressions},{ctr}")
         return ("\n".join(lines) + "\n").encode()
 
+    def download_caption(self, caption_id: str, file_format: str) -> bytes:
+        self._check_auth()
+        self.calls.append(("download_caption", {"id": caption_id, "fmt": file_format}))
+        assert file_format == "srt"
+        return (
+            b"1\r\n00:00:00,120 --> 00:00:02,000\r\nHello and welcome\r\n\r\n"
+            b"2\r\n00:00:02,000 --> 00:00:05,000\r\n<i>to the</i> studio &amp; more\r\n\r\n"
+            b"3\r\n00:01:05,000 --> 00:01:08,000\r\nSee you next time\r\n"
+        )
+
     # ------------------------------------------------------------------ Data API handlers
+
+    def _require_manage(self) -> None:
+        if "https://www.googleapis.com/auth/youtube.force-ssl" not in self.granted:
+            raise YouTubeAPIError(
+                "YouTube Data API error 403: Request had insufficient authentication scopes.",
+                status=403,
+                reasons=["insufficientPermissions"],
+            )
+
+    def _data_captions_list(self, **params: Any) -> dict[str, Any]:
+        self._require_manage()
+        vid = params["videoId"]
+        if vid.endswith("9"):  # some videos have no captions
+            return {"items": []}
+        return {
+            "items": [
+                {
+                    "id": f"{vid}-en",
+                    "snippet": {"language": "en", "trackKind": "standard", "status": "serving"},
+                },
+                {"id": f"{vid}-asr", "snippet": {"language": "fr", "trackKind": "ASR", "status": "serving"}},
+                {"id": f"{vid}-fr", "snippet": {"language": "fr-FR", "trackKind": "standard"}},
+                {
+                    "id": f"{vid}-bad",
+                    "snippet": {"language": "fr", "trackKind": "standard", "status": "failed"},
+                },
+            ]
+        }
+
+    def _data_comments_list(self, **params: Any) -> dict[str, Any]:
+        self._require_manage()
+        assert params["maxResults"] <= 100 and params["parentId"]
+        page = int(params.get("pageToken") or 0)
+        response: dict[str, Any] = {
+            "items": [
+                {
+                    "id": f"{params['parentId']}.r{page}",
+                    "snippet": {
+                        "authorDisplayName": "Viewer",
+                        "authorChannelId": {"value": "UCviewer1"},
+                        "textDisplay": f"Reply {page}",
+                        "likeCount": 0,
+                        "publishedAt": "2026-11-02T10:00:00Z",
+                        "updatedAt": "2026-11-02T10:00:00Z",
+                    },
+                }
+            ]
+        }
+        if page == 0:
+            response["nextPageToken"] = "1"
+        return response
 
     def _data_channels_list(self, **params: Any) -> dict[str, Any]:
         assert params.get("mine") is True
@@ -341,12 +406,15 @@ class FakeYouTubeAPI:
         }
 
     def _data_commentThreads_list(self, **params: Any) -> dict[str, Any]:
-        if "https://www.googleapis.com/auth/youtube.force-ssl" not in self.granted:
-            raise YouTubeAPIError(
-                "YouTube Data API error 403: Request had insufficient authentication scopes.",
-                status=403,
-                reasons=["insufficientPermissions"],
-            )
+        self._require_manage()
+        if self.comment_calls_allowed is not None:
+            if self.comment_calls_allowed <= 0:
+                raise YouTubeAPIError(
+                    "YouTube Data API error 403: quota", status=403, reasons=["quotaExceeded"]
+                )
+            self.comment_calls_allowed -= 1
+        # Documented limits of commentThreads.list:
+        assert params["order"] == "time" or ("videoId" in params and "searchTerms" not in params)
         assert ("videoId" in params) != ("allThreadsRelatedToChannelId" in params)
         assert params["maxResults"] <= 100
         items = []
@@ -427,6 +495,8 @@ class FakeYouTubeAPI:
     def _validate(self, start, end, metrics, dims, filters, sort, max_results) -> None:  # type: ignore[no-untyped-def]
         if "engagedViews" in metrics and not self.engaged_views_supported:
             raise bad_request("Unknown identifier (engagedViews)")
+        if "engagedViews" in metrics and self.engaged_views_since and start < self.engaged_views_since:
+            raise bad_request("engagedViews is not available for this date range")
         if REVENUE & set(metrics) and not self.monetized:
             raise YouTubeAPIError(
                 "YouTube Analytics API error 403: Forbidden", status=403, reasons=["forbidden"]
