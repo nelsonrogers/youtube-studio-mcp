@@ -39,6 +39,11 @@ class YouTubeAPIError(Exception):
         self.status = status
         self.reasons = tuple(reasons)
 
+    @property
+    def quota_exhausted(self) -> bool:
+        """The project's daily quota is used up, so retrying today is pointless."""
+        return bool({"quotaExceeded", "dailyLimitExceeded"} & set(self.reasons))
+
 
 class YouTubeAPI(Protocol):
     """The minimal surface the tools need; tests provide a fake implementation."""
@@ -57,6 +62,10 @@ class YouTubeAPI(Protocol):
 
     def download(self, url: str) -> bytes:
         """Authorized GET of a Reporting API ``downloadUrl``."""
+        ...
+
+    def download_caption(self, caption_id: str, file_format: str) -> bytes:
+        """Download one caption track (``file_format`` is e.g. ``srt``)."""
         ...
 
     def granted_scopes(self) -> list[str]:
@@ -146,17 +155,25 @@ class GoogleYouTubeClient:
             )
         return bytes(response.content)
 
+    def download_caption(self, caption_id: str, file_format: str) -> bytes:
+        request = self._state().data.captions().download(id=caption_id, tfmt=file_format)
+        content = self._execute_raw(request, api="YouTube Data API")
+        return content if isinstance(content, bytes) else str(content or "").encode()
+
     def _execute(self, request: Any, *, api: str) -> dict[str, Any]:
+        result = self._execute_raw(request, api=api)
+        return result if isinstance(result, dict) else {}
+
+    def _execute_raw(self, request: Any, *, api: str) -> Any:
         try:
             # num_retries retries 5xx, 429 and transient 403 rate-limit errors with backoff.
-            result = request.execute(num_retries=self._num_retries)
+            return request.execute(num_retries=self._num_retries)
         except HttpError as exc:
             raise error_from_http(exc, api=api) from exc
         except RefreshError as exc:
             raise AuthError(refresh_failed_message(exc)) from exc
         except (TransportError, OSError, TimeoutError) as exc:
             raise YouTubeAPIError(f"Network error while calling the {api}: {exc}") from exc
-        return result if isinstance(result, dict) else {}
 
 
 def _error_payload(exc: HttpError) -> dict[str, Any]:

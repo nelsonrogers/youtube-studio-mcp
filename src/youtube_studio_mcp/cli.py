@@ -137,6 +137,43 @@ def cmd_media_kit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export(args: argparse.Namespace) -> int:
+    from youtube_studio_mcp.context import AppContext
+    from youtube_studio_mcp.periods import parse_date, resolve_timezone
+    from youtube_studio_mcp.tools.dataset import DEFAULT_SECTIONS, SECTIONS, Export, ExportOptions
+    from youtube_studio_mcp.youtube import GoogleYouTubeClient
+
+    settings = _settings(args)
+    ctx = AppContext(settings=settings, api=GoogleYouTubeClient(settings))
+    options = ExportOptions(
+        folder=ctx.output_folder(args.out),
+        sections=SECTIONS if args.transcripts else DEFAULT_SECTIONS,
+        published_after=parse_date(args.published_after, "--published-after")
+        if args.published_after
+        else None,
+        include_revenue=args.include_revenue,
+        timezone=resolve_timezone(args.timezone),
+        max_transcripts=args.max_transcripts,
+    )
+    shown = ""
+
+    def show(export: Export) -> None:
+        nonlocal shown
+        line = export.stage + (f" ({export.done}/{export.total})" if export.done else "")
+        if line != shown and (export.done % 10 == 0 or export.done == export.total):
+            shown = line
+            print(line, flush=True)
+
+    result = Export(ctx, options, on_progress=show).run()
+    print(f"\nExport {result['status']}: {result['video_count']} videos in {result['folder']}")
+    for name, rows in result["files"].items():
+        print(f"  {name:36} {rows:>9,}")
+    for name, reason in result["unavailable"].items():
+        print(f"  not included: {name}. {reason}")
+    print(result["next_step"])
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     settings = _settings(args)
     info: dict[str, Any] = {
@@ -254,6 +291,23 @@ def build_parser() -> argparse.ArgumentParser:
     kit.add_argument("--recent-uploads", type=int, default=10, help="Recent uploads per format (default 10).")
     kit.add_argument("--include-revenue", action="store_true", help="Include revenue metrics.")
     kit.set_defaults(func=cmd_media_kit)
+
+    export = sub.add_parser(
+        "export", parents=[profile], help="Save everything about the channel as CSV files for deep analysis."
+    )
+    export.add_argument("--out", default="channel-dataset", help="Output folder (default channel-dataset).")
+    export.add_argument("--published-after", metavar="YYYY-MM-DD", help="Only videos published since then.")
+    export.add_argument(
+        "--timezone", help="Zone for publish times, e.g. Europe/Paris (default: this computer's)."
+    )
+    export.add_argument(
+        "--transcripts", action="store_true", help="Also save transcripts (250 API quota units per video)."
+    )
+    export.add_argument(
+        "--max-transcripts", type=int, default=30, help="Transcripts per run (default 30, newest first)."
+    )
+    export.add_argument("--include-revenue", action="store_true", help="Include estimated revenue per day.")
+    export.set_defaults(func=cmd_export)
 
     status = sub.add_parser("status", parents=[profile], help="Show sign-in status and configuration.")
     status.set_defaults(func=cmd_status)

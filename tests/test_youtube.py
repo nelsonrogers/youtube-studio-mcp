@@ -3,10 +3,16 @@ from typing import Any
 
 import httplib2
 import pytest
+from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from googleapiclient.http import HttpMockSequence
 
 from tests.fakes import FakeYouTubeAPI
+from youtube_studio_mcp.config import Settings
 from youtube_studio_mcp.youtube import (
+    GoogleYouTubeClient,
+    YouTubeAPIError,
+    _ThreadState,
     error_from_http,
     get_my_channel,
     get_videos,
@@ -105,3 +111,21 @@ def test_summarize_video() -> None:
     assert video["engagement_rate_pct"] == pytest.approx(
         (video["likes"] + video["comments"]) / video["views"] * 100, abs=0.01
     )
+
+
+def test_download_caption_returns_the_raw_file() -> None:
+    quota = {"error": {"message": "Quota", "errors": [{"reason": "quotaExceeded"}]}}
+    http = HttpMockSequence(
+        [
+            ({"status": "200", "content-type": "application/octet-stream"}, "1\n00:00 é".encode()),
+            ({"status": "403", "content-type": "application/json"}, json.dumps(quota).encode()),
+        ]
+    )
+    client = GoogleYouTubeClient(Settings(), num_retries=0)
+    client._local.state = _ThreadState(
+        generation=0, data=build("youtube", "v3", http=http, cache_discovery=False)
+    )
+    assert client.download_caption("abc", "srt") == "1\n00:00 é".encode()
+    with pytest.raises(YouTubeAPIError) as caught:
+        client.download_caption("abc", "srt")
+    assert caught.value.quota_exhausted

@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
   `SHORTS`/`VIDEO_ON_DEMAND`. Values are now normalised to the documented codes, and filters are translated.
 - `get_top_videos` filtered by content type failed (`video` can't be combined with the
   `creatorContentType` dimension); rankings now use a content-type filter instead.
+- `get_audience_retention` could miss the launch evening: analytics days are US Pacific, not UTC.
+- `list_comments(order='relevance')` without a video now gives a clear message instead of an API error.
 - `list_comments` now explains that Google requires the "manage" permission to read comments, instead
   of a raw 403. New `auth --comments` flag (alias of `--write`) and `authenticate(include_comments=...)`.
 - `auth` prints the sign-in URL immediately when its output is piped, and always shows Google's
@@ -20,6 +22,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `get_video_scorecards`: compare videos at the same age, with publish weekday/hour, launch windows, launch
+  vs the channel's typical launch, trajectory and interaction rates.
+- `get_video_history`: one video from publishing until now, with launch windows, peak, later spikes and the
+  traffic sources behind them.
+- `get_transcript`: transcripts of the channel's own videos from their captions.
+- `export_channel_dataset` and `youtube-studio-mcp export`: the whole channel as documented CSV files. Runs in
+  the background, resumes after interruptions and quota limits.
+- `list_comments`: `all_replies`, `published_after`/`published_before`, and up to 20,000 threads with `save_to`
+  (CSV files now have one row per comment or reply).
+- `get_impressions`: `video_id` filter. Downloaded reports are now used after YouTube deletes them (60 days).
+- `channel_deep_analysis` prompt, `YOUTUBE_STUDIO_MCP_TIMEZONE`, and [docs/deep-analysis.md](docs/deep-analysis.md).
+- Warnings when a period or comparison spans one of YouTube's changes to how views are counted.
 - `daily_trend.views_other` in the media-kit snapshot (posts, stories, unclassified), the `POSTS` content
   type and the `SHORTS_CONTENT_LINKS` traffic source.
 - Setup guide: Branding fields, leaving Data access empty, the "AI-powered agent" checkbox, picking

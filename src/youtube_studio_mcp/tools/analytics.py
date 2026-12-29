@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
@@ -39,6 +39,7 @@ from youtube_studio_mcp.context import (
     require_scope,
     tool_errors,
 )
+from youtube_studio_mcp.history import analytics_day, view_count_notes
 from youtube_studio_mcp.periods import DateRange, PeriodError
 from youtube_studio_mcp.youtube import YouTubeAPIError, get_videos, parse_duration, summarize_video, to_int
 
@@ -221,6 +222,7 @@ def performance_summary(
         "averageViewDuration is in seconds; averageViewPercentage and engagementRatePct are 0-100; "
         "engagementRatePct = (likes + comments + shares) / views."
     )
+    notes += view_count_notes((comparison_range or date_range).start, date_range.end)
     result["notes"] = notes
     return result
 
@@ -563,6 +565,8 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
                     row.get("subscribersLost") or 0
                 )
         notes = ["averageViewDuration is in seconds; estimatedMinutesWatched is minutes."]
+        if "views" in wanted:
+            notes += view_count_notes(date_range.start, date_range.end)
         if include_cumulative_subscribers:
             running = subscriber_baseline(ctx, date_range)
             for row in rows:
@@ -700,12 +704,15 @@ def register(mcp: MCPServer, ctx: AppContext) -> None:
             raise ToolError(f"Video {video_id} was not found on this channel.")
         info = summarize_video(items[0])
         duration = parse_duration((items[0].get("contentDetails") or {}).get("duration")) or 0
-        published = str(info.get("published_at") or "")[:10]
+        published = None
+        if info.get("published_at"):
+            moment = datetime.fromisoformat(str(info["published_at"]).replace("Z", "+00:00"))
+            published = analytics_day(moment).isoformat()  # the UTC date can be a day too late
         try:
             if period or start_date:
                 date_range = ctx.resolve(period, start_date, end_date)
             else:
-                date_range = ctx.resolve(None, published or None, end_date, default="all_time")
+                date_range = ctx.resolve(None, published, end_date, default="all_time")
         except PeriodError as exc:
             raise ToolError(
                 f"No analytics yet for this range ({exc}). Videos published in the last ~3 days have no "

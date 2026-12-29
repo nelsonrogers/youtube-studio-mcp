@@ -73,16 +73,19 @@ The channel's playlists with item counts and privacy. Use list_videos(playlist_i
 
 *List comments* · read-only
 
-Read comment threads (top-level comments with reply counts) for the channel or one video, e.g. to summarise audience sentiment, find questions, or spot content ideas. Requires the optional 'manage' permission (`youtube-studio-mcp auth --comments`): YouTube has no read-only permission for comments.
+Read comment threads (top-level comments with reply counts) for the channel or one video, e.g. to summarise audience sentiment, find questions, or spot content ideas. Can fetch a video's complete comment history with every reply; a .csv file gets one row per comment or reply. Requires the optional 'manage' permission (`youtube-studio-mcp auth --comments`): YouTube has no read-only permission for comments.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `video_id` | string \| null | `null` | Comments on one video. Omit for recent comments across the channel. |
-| `limit` | integer | `50` | Maximum comment threads to return. |
-| `order` | `time` \| `relevance` | `"time"` | Newest first, or YouTube's relevance. |
+| `limit` | integer | `50` | Maximum comment threads. Above 500, save_to is required and only a sample is returned here. |
+| `order` | `time` \| `relevance` | `"time"` | Newest first, or YouTube's relevance (needs video_id, not with search_terms). |
 | `search_terms` | string \| null | `null` | Only threads containing this text. |
+| `published_after` | string \| null | `null` | Only comments posted on/after YYYY-MM-DD (UTC). |
+| `published_before` | string \| null | `null` | Only comments posted on/before YYYY-MM-DD (UTC). |
 | `moderation_status` | `published` \| `heldForReview` \| `likelySpam` | `"published"` | 'heldForReview' / 'likelySpam' show the comments waiting in Studio's review queue. |
 | `include_replies` | boolean | `false` | Include up to 5 replies per thread. |
+| `all_replies` | boolean | `false` | Include every reply (extra API calls for threads with more than 5). |
 | `save_to` | string \| null | `null` | Optional file to also save the rows to (.csv or .json). A bare filename goes in the output directory; absolute paths are allowed. |
 
 ## Analytics
@@ -217,6 +220,65 @@ Run any YouTube Analytics API v2 report for the channel (ids=channel==MINE) — 
 | `currency` | string \| null | `null` | Currency for revenue metrics (ISO 4217). |
 | `save_to` | string \| null | `null` | Optional file to also save the rows to (.csv or .json). A bare filename goes in the output directory; absolute paths are allowed. |
 
+## Deep analysis
+
+### `get_video_scorecards`
+
+*Compare video launches* · read-only
+
+Compare videos fairly, whatever their age: one row per video with publish weekday and hour, days since the previous upload, views in the first day, 7 and 28 days, the launch versus the channel's typical launch (1.0 = typical), trajectory (evergreen, front-loaded, late bloomer, ...), retention and likes, comments, shares and subscribers per 1,000 views. Best starting point for "what works and what doesn't" and "when should I post". For the whole channel use export_channel_dataset.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `video_ids` | list[string] \| null | `null` | Specific videos. Omit for the newest uploads. |
+| `limit` | integer | `20` | How many videos. |
+| `content_type` | `shorts` \| `videos` \| `live` \| null | `null` | Only Shorts, regular videos, or live streams. |
+| `published_after` | string \| null | `null` | Only videos published on/after YYYY-MM-DD. |
+| `published_before` | string \| null | `null` | Only videos published on/before YYYY-MM-DD. |
+| `timezone` | string \| null | `null` | IANA timezone for publish times (weekday, hour), e.g. 'Europe/Paris': use the audience's. Default: this computer's timezone. |
+| `save_to` | string \| null | `null` | Optional file to also save the rows to (.csv or .json). A bare filename goes in the output directory; absolute paths are allowed. |
+
+### `get_video_history`
+
+*Video life story* · read-only
+
+How one video performed from publishing until now: exact publish date, weekday and hour; results after the first day and the first 3, 7, 28, 90 and 365 days; when views peaked; whether it was front-loaded, evergreen or a late bloomer; later spikes with their dates and the traffic sources behind them (use the dates to look for news or events that explain them); which sources drove the launch; and views, watch time, likes, dislikes, comments, shares and subscribers over time. save_to gets the full day-by-day series.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `video_id` | string | **required** | The video to analyse (one ID). |
+| `granularity` | `auto` \| `day` \| `week` \| `month` \| `year` | `"auto"` | Bucket size of the returned series; auto keeps it readable. |
+| `traffic_over_time` | boolean | `false` | Also return views per traffic source for every period. |
+| `timezone` | string \| null | `null` | IANA timezone for publish times (weekday, hour), e.g. 'Europe/Paris': use the audience's. Default: this computer's timezone. |
+| `save_to` | string \| null | `null` | Optional file to also save the rows to (.csv or .json). A bare filename goes in the output directory; absolute paths are allowed. |
+
+### `get_transcript`
+
+*Video transcript* · read-only
+
+What is said in one of the channel's videos, from its captions (hand-made or automatic). Combine with get_audience_retention to see what was being said when viewers left or rewatched. Costs 250 of the default 10,000 daily quota units. Requires the optional 'manage' permission (`youtube-studio-mcp auth --comments`).
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `video_id` | string | **required** | One of the channel's own videos. |
+| `language` | string \| null | `null` | Caption language, e.g. 'fr'. Default: the spoken language. |
+| `timestamps` | boolean | `true` | Start a paragraph with [m:ss] every ~30 s. |
+
+### `export_channel_dataset`
+
+*Export the whole channel* · has side effects (no channel changes)
+
+Save everything YouTube provides about the channel as CSV files for a deep analysis: every video with its publish time and scorecard, day-by-day statistics since publishing, traffic sources, search terms, audience, retention curves, all comments and replies, impressions, channel history and optionally transcripts, plus a README explaining each file. Takes minutes for big channels: it runs in the background, so when the status is 'running', call it again with the same arguments until it is 'complete'. Safe to repeat; it continues where it stopped.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `folder` | string | `"channel-dataset"` | Folder for the files: a name in the output directory, or a full path. |
+| `sections` | list[`traffic` \| `search_terms` \| `audience` \| `retention` \| `comments` \| `impressions` \| `channel` \| `transcripts`] \| null | `null` | What to include besides videos.csv and video_daily.csv. Default: everything except transcripts, which cost 250 of the 10,000 daily quota units per video. |
+| `published_after` | string \| null | `null` | Only videos published on/after YYYY-MM-DD. Default: all. |
+| `include_revenue` | boolean | `false` | Add estimated revenue per day. Only if the user asks for it. |
+| `max_transcripts` | integer | `30` | Transcripts to fetch per run (newest videos first). |
+| `timezone` | string \| null | `null` | IANA timezone for publish times (weekday, hour), e.g. 'Europe/Paris': use the audience's. Default: this computer's timezone. |
+
 ## Impressions & CTR (beta)
 
 ### `enable_impressions_reports`
@@ -229,7 +291,7 @@ One-time setup for thumbnail impressions & click-through rate (CTR), which the A
 
 *Impressions & CTR (beta)* · read-only
 
-Thumbnail impressions and impressions click-through rate (CTR) from the YouTube Reporting API, by day, by video, or in total. Requires enable_impressions_reports to have been run at least ~2 days earlier; only days YouTube has published are included.
+Thumbnail impressions and impressions click-through rate (CTR) from the YouTube Reporting API, by day, by video, or in total, for the channel or one video. Requires enable_impressions_reports to have been run at least ~2 days earlier; only days YouTube has published are included. YouTube deletes these reports after 60 days, but every day fetched once is kept on this computer, so fetching monthly builds a long history.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -237,6 +299,7 @@ Thumbnail impressions and impressions click-through rate (CTR) from the YouTube 
 | `period` | `last_7_days` \| `last_28_days` \| `last_90_days` \| `last_365_days` \| `this_month` \| `last_month` \| `this_year` \| `last_year` \| `all_time` \| null | `"last_28_days"` | Named date range, Studio-style. Rolling ranges end at the latest complete day of data (analytics lag ~2-3 days; dates are US Pacific). Ignored when start_date is set. |
 | `start_date` | string \| null | `null` | Custom range start, YYYY-MM-DD. Overrides `period`. |
 | `end_date` | string \| null | `null` | Custom range end, YYYY-MM-DD (inclusive). Defaults to the latest complete day. |
+| `video_id` | string \| null | `null` | Limit to one video (11-character ID, e.g. 'dQw4w9WgXcQ'). Omit for the whole channel. |
 | `limit` | integer | `25` | Maximum rows for group_by='video'. |
 
 ## Media kit & charts

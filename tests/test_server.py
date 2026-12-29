@@ -31,6 +31,10 @@ READ_TOOLS = {
     "get_audience_breakdown",
     "get_traffic_sources",
     "get_audience_retention",
+    "get_video_history",
+    "get_video_scorecards",
+    "get_transcript",
+    "export_channel_dataset",
     "get_revenue",
     "query_analytics",
     "enable_impressions_reports",
@@ -63,7 +67,13 @@ async def test_tool_list_and_annotations(client: Client) -> None:
     for tool in tools.values():
         assert tool.description and len(tool.description) > 40, tool.name
     prompts = {p.name for p in (await client.list_prompts()).prompts}
-    assert prompts == {"channel_checkup", "media_kit_refresh", "video_deep_dive", "comment_digest"}
+    assert prompts == {
+        "channel_checkup",
+        "media_kit_refresh",
+        "video_deep_dive",
+        "channel_deep_analysis",
+        "comment_digest",
+    }
 
 
 async def test_write_tools_are_opt_in(make_client: Callable[..., Client]) -> None:
