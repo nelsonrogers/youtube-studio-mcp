@@ -455,3 +455,48 @@ async def test_export_recovers_from_a_damaged_cache(make_client: Callable[..., C
         os.remove(Path(result["folder"]) / "manifest.json")
         again = await call(client, "export_channel_dataset", sections=["traffic"])
         assert again["status"] == "complete" and again["files"] == result["files"]
+
+
+def test_comments_survive_a_mid_video_quota_stop(tmp_path: Path) -> None:
+    """Pages fetched before the quota ran out are kept, and the video is retried next run.
+
+    Before: `list(iter_threads(...))` meant one failing page threw away every page already
+    paid for, so a channel with busy videos could never finish an export.
+    """
+    from youtube_studio_mcp.config import Settings
+    from youtube_studio_mcp.context import AppContext
+    from youtube_studio_mcp.tools.dataset import Export, ExportOptions
+    from youtube_studio_mcp.youtube import YouTubeAPIError
+
+    api = FakeYouTubeAPI()
+    out = tmp_path / "out"
+    out.mkdir()
+    export = Export(
+        AppContext(Settings(config_dir=tmp_path / "c", output_dir=out), api), ExportOptions(out / "d")
+    )
+    video = next(iter(export.ctx.api.videos))  # type: ignore[attr-defined]
+    video_id = video["id"] if isinstance(video, dict) else str(video)
+
+    pages = iter([{"id": "c1"}, {"id": "c2"}])
+
+    def fake_iter_threads(*_args: Any, **_kwargs: Any) -> Any:
+        yield next(pages)
+        yield next(pages)
+        raise YouTubeAPIError("quota", status=403, reasons=["quotaExceeded"])
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("youtube_studio_mcp.tools.dataset.iter_threads", fake_iter_threads)
+    monkeypatch.setattr(
+        "youtube_studio_mcp.tools.dataset.flatten_threads", lambda threads, _published: list(threads)
+    )
+    try:
+        rows = export._comments(type("V", (), {"video_id": video_id, "published": None})())
+    finally:
+        monkeypatch.undo()
+
+    assert len(rows) == 2, "pages fetched before the quota error must be kept"
+    assert video_id in export._partial, "the video must be marked for another pass"
+    export.as_of = date(2026, 12, 31)
+    fresh = {"as_of": "2026-12-31", "revenue": False, "data": [], "partial": True}
+    assert export._is_fresh("comments", fresh) is False, "a partial entry must never look fresh"
+    assert export._is_fresh("comments", {**fresh, "partial": False}) is True

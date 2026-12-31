@@ -132,6 +132,41 @@ def load_reach_rows(
     return rows, missing
 
 
+# Days with a handful of impressions produce meaningless CTRs (1 click on 2 impressions
+# reads as 50% — and YouTube sometimes emits values above 1 there even in fraction files).
+# Only rows above this many impressions are used to decide the scale.
+CTR_SCALE_MIN_IMPRESSIONS = 50
+
+
+def _detect_ctr_scale(parsed: list[tuple[str, str, float, float]]) -> str:
+    """Decide whether the CTR column is a 0-1 fraction or a 0-100 percentage.
+
+    Google documents ``video_thumbnail_impressions_ctr`` as a "percentage" without stating
+    the scale, and real exports have been observed using a 0-1 fraction. The scale therefore
+    has to be inferred, but it must be inferred from the *bulk* of the data: a single noisy
+    row is not evidence. Taking the median of rows with enough impressions means one odd
+    value cannot flip the whole dataset (a real case: 1 row out of 11,593, with 2 impressions
+    and a CTR of 8.0, made every figure come out 100x too small).
+
+    A typical channel sits around 2-10% CTR, so the median is >1 on a percentage scale and
+    well under 1 on a fraction scale. The ambiguous case is a channel whose true CTR is under
+    1% *and* whose files use percentages; that is rare enough, and far less likely than the
+    alternative, that we treat values under 1 as fractions.
+    """
+    sample = [
+        ctr
+        for _day, _video, impressions, ctr in parsed
+        if impressions >= CTR_SCALE_MIN_IMPRESSIONS and ctr > 0
+    ]
+    if not sample:  # tiny channel or very short range: fall back to whatever we have
+        sample = [ctr for *_, ctr in parsed if ctr > 0]
+    if not sample:
+        return "fraction_0_1"
+    sample.sort()
+    median = sample[len(sample) // 2]
+    return "percent_0_100" if median > 1 else "fraction_0_1"
+
+
 def _parse_reach(rows: list[dict[str, str]]) -> tuple[list[tuple[str, str, float, float]], str]:
     """Return ``(date, video_id, impressions, clicks)`` tuples and the detected CTR scale."""
     parsed = []
@@ -142,8 +177,7 @@ def _parse_reach(rows: list[dict[str, str]]) -> tuple[list[tuple[str, str, float
         except ValueError:
             continue
         parsed.append((row.get("date", ""), row.get("video_id", ""), impressions, ctr))
-    # Google documents the CTR as a "percentage" without stating the scale; infer it.
-    scale = "percent_0_100" if any(ctr > 1 for *_, ctr in parsed) else "fraction_0_1"
+    scale = _detect_ctr_scale(parsed)
     divisor = 100.0 if scale == "percent_0_100" else 1.0
     return [(day, video, imp, imp * ctr / divisor) for day, video, imp, ctr in parsed], scale
 
