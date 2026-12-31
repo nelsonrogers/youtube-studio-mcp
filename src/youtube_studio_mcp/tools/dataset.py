@@ -110,6 +110,7 @@ class Export:
     on_progress: Callable[[Export], None] | None = None
     _missing: dict[str, int] = field(default_factory=dict)  # requested section -> videos without fresh data
     _stopped: set[str] = field(default_factory=set)
+    _partial: set[str] = field(default_factory=set)  # videos whose comments stopped mid-pagination
     _transcripts_left: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -191,6 +192,8 @@ class Export:
     def _is_fresh(self, section: str, entry: dict[str, Any] | None) -> bool:
         if not entry:
             return False
+        if entry.get("partial"):
+            return False  # stopped mid-video by the quota: collect it again next run
         if section == "transcripts" and entry["data"]["language"]:
             return True  # a transcript doesn't change; only look again when there was none
         same_kind = section != "daily" or entry["revenue"] == self._with_revenue
@@ -227,7 +230,13 @@ class Export:
                 with self._lock:
                     self._missing[name] = self._missing.get(name, 0) + 1
             else:
-                cache[name] = {"as_of": self.as_of.isoformat(), "revenue": self._with_revenue, "data": data}
+                entry = {"as_of": self.as_of.isoformat(), "revenue": self._with_revenue, "data": data}
+                if name == "comments" and video.video_id in self._partial:
+                    # kept so the units already spent aren't wasted, but not counted as done
+                    entry["partial"] = True
+                    with self._lock:
+                        self._missing[name] = self._missing.get(name, 0) + 1
+                cache[name] = entry
         self._cache_file(video.video_id).write_text(json.dumps(cache), encoding="utf-8")
         self._advance(videos_done=1)
         return {name: entry["data"] for name, entry in cache.items()}
@@ -352,15 +361,26 @@ class Export:
         ]
 
     def _comments(self, video: CatalogVideo) -> list[dict[str, Any]]:
+        """All comments for one video. Pages already fetched survive a mid-video quota stop.
+
+        A busy video can need dozens of pages; losing them because the quota ran out on the
+        last one wastes the units already spent and can make a channel impossible to export.
+        Pages are therefore accumulated as they arrive, and a partial result is kept and
+        marked so the next run collects the video again.
+        """
+        threads: list[dict[str, Any]] = []
         try:
-            threads = list(
-                iter_threads(
-                    self.ctx.api, channel_id=self.ctx.channel_id(), video_id=video.video_id, replies="all"
-                )
-            )
+            for thread in iter_threads(
+                self.ctx.api, channel_id=self.ctx.channel_id(), video_id=video.video_id, replies="all"
+            ):
+                threads.append(thread)
         except YouTubeAPIError as exc:
             if "commentsDisabled" in exc.reasons:
                 return []
+            if exc.quota_exhausted and threads:
+                self._partial.add(video.video_id)
+                self._record_issue("comments", video.video_id, exc)
+                return flatten_threads(threads, video.published)
             raise
         return flatten_threads(threads, video.published)
 
@@ -635,6 +655,11 @@ def render_guide(manifest: dict[str, Any]) -> str:
         "as a view, so raw views jump on these dates without more people watching:",
         *(f"  - {change.day.isoformat()}: {change.description}" for change in VIEW_COUNT_CHANGES),
         "- `views_first_*`, rates per 1,000 views, peaks and trajectories already use `comparable_views`.",
+        "- The breakdown files (`video_traffic_sources.csv`, `video_audience.csv`, "
+        "`video_search_terms.csv`) report **raw** views, because that is how YouTube returns them. "
+        "Their totals are therefore higher than `comparable_views` in `videos.csv` and will not add "
+        "up to it. Use their shares (`share_pct`, or each row divided by the file's total for that "
+        "video), not their absolute view counts.",
         "- Compare launches with `views_first_7_days` or `views_first_28_days`, not lifetime views: older "
         "videos had more time.",
         "- Days are US Pacific days, so the publish day is partial. YouTube provides no hourly views; "

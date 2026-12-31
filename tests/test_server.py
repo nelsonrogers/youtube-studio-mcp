@@ -390,3 +390,36 @@ async def test_write_tools_need_write_scope(make_client: Callable[..., Client]) 
     async with make_client(FakeYouTubeAPI(), enable_write=True) as client:
         message = await call_error(client, "reply_to_comment", comment_id="c", text="hi")
     assert "youtube-studio-mcp auth --write" in message
+
+
+def test_ctr_scale_ignores_tiny_impression_rows() -> None:
+    """One noisy low-impression row must not flip the scale for the whole dataset.
+
+    Real case: a channel's reach files held 11,593 rows whose CTR was a 0-1 fraction,
+    plus a single row with 2 impressions and a CTR of 8.0. The old `any(ctr > 1)` test
+    read every row as a percentage, making CTR and estimated clicks 100x too small.
+    """
+    from youtube_studio_mcp.tools.impressions import _parse_reach
+
+    def row(impressions: float, ctr: float) -> dict[str, str]:
+        return {
+            "date": "20261019",
+            "video_id": "v1",
+            "video_thumbnail_impressions": str(impressions),
+            "video_thumbnail_impressions_ctr": str(ctr),
+        }
+
+    fraction_rows = [row(1000, 0.05) for _ in range(200)] + [row(2, 8.0)]
+    parsed, scale = _parse_reach(fraction_rows)
+    assert scale == "fraction_0_1"
+    assert parsed[0][3] == pytest.approx(50.0)  # 1000 impressions x 5% = 50 clicks
+
+    percent_rows = [row(1000, 5.0) for _ in range(200)] + [row(2, 0.0)]
+    parsed, scale = _parse_reach(percent_rows)
+    assert scale == "percent_0_100"
+    assert parsed[0][3] == pytest.approx(50.0)
+
+    # Only tiny rows available: still parses rather than crashing.
+    _parsed, scale = _parse_reach([row(2, 8.0)])
+    assert scale in {"fraction_0_1", "percent_0_100"}
+    assert _parse_reach([])[1] == "fraction_0_1"
